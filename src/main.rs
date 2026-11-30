@@ -41,6 +41,12 @@ pub enum Command {
     Full,
     /// Pick a window under the cursor and capture it.
     Window,
+    /// Pick one screen region and stitch a downward scroll into one image.
+    Scroll {
+        /// Scroll the page under the pointer. Stays manual if the pointer is elsewhere or the protocol is missing.
+        #[arg(long)]
+        auto: bool,
+    },
     /// Capture a region and extract its text with OCR to the clipboard.
     Ocr,
     /// Open an image file in the annotation editor.

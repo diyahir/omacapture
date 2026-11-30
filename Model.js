@@ -13,6 +13,8 @@ var ACTIONS = [
   { id: "area",     icon: "󰩬", label: "Capture area",          hint: "Drag a region, A for window mode", args: ["area"] },
   { id: "window",   icon: "󰖯", label: "Capture window",        hint: "Click a window",                   args: ["window"] },
   { id: "full",     icon: "󰍹", label: "Capture screen",        hint: "Every monitor",                    args: ["full"] },
+  { id: "scroll",      icon: "↓", label: "Scrolling capture",     hint: "Stitch a downward scroll",           args: ["scroll"] },
+  { id: "scroll-auto", icon: "↓", label: "Auto scroll capture",   hint: "Scroll the page under the pointer",  args: ["scroll", "--auto"] },
   { id: "annotate", icon: "󰏫", label: "Capture and annotate",  hint: "Open the editor before saving",    args: ["area", "--annotate"] },
   { id: "ocr",      icon: "󰴑", label: "Extract text",          hint: "OCR a region to the clipboard",    args: ["ocr"] },
   { id: "history",  icon: "󰋚", label: "History",               hint: "Browse recent captures",           args: ["history"] },

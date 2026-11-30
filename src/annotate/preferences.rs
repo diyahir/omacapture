@@ -245,6 +245,7 @@ pub fn open(gb: &Rc<Omacapture>) {
     post.add(&matrix_group(gb, "Fullscreen", |c| c.post_capture.fullscreen, |c, a| c.post_capture.fullscreen = a));
     post.add(&matrix_group(gb, "Area", |c| c.post_capture.area, |c, a| c.post_capture.area = a));
     post.add(&matrix_group(gb, "Window", |c| c.post_capture.window, |c, a| c.post_capture.window = a));
+    post.add(&matrix_group(gb, "Scrolling", |c| c.post_capture.scroll, |c, a| c.post_capture.scroll = a));
     post.add(&matrix_group(gb, "Editor save", |c| c.post_capture.annotate_export, |c, a| c.post_capture.annotate_export = a));
     add_page(&post);
 

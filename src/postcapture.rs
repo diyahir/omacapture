@@ -18,6 +18,7 @@ pub fn handle(gb: &Rc<Omacapture>, frame: Frame, mode: CaptureMode) -> Outcome {
         CaptureMode::Fullscreen => cfg.post_capture.fullscreen,
         CaptureMode::Area => cfg.post_capture.area,
         CaptureMode::Window => cfg.post_capture.window,
+        CaptureMode::Scroll => cfg.post_capture.scroll,
         CaptureMode::AnnotateExport => cfg.post_capture.annotate_export,
     };
     run_actions(gb, frame, actions, mode != CaptureMode::AnnotateExport)

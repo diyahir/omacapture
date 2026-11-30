@@ -109,7 +109,7 @@ pub fn dispatch(gb: &Rc<Omacapture>, cmd: Command) {
             *gb._hold.borrow_mut() = Some(gb.app.hold());
             tracing::info!("daemon running");
         }
-        Command::Full | Command::Area { .. } | Command::Window | Command::Ocr => {
+        Command::Full | Command::Area { .. } | Command::Window | Command::Scroll { .. } | Command::Ocr => {
             let Some(capture) = CaptureGuard::acquire(&gb.capture_active) else {
                 tracing::debug!("capture already active");
                 return;
@@ -118,6 +118,7 @@ pub fn dispatch(gb: &Rc<Omacapture>, cmd: Command) {
                 Command::Full => capture_fullscreen(gb, capture),
                 Command::Area { annotate } => capture_area(gb, annotate, capture),
                 Command::Window => capture_window(gb, capture),
+                Command::Scroll { auto } => capture_scroll(gb, auto, capture),
                 Command::Ocr => capture_ocr(gb, capture),
                 _ => unreachable!(),
             }
@@ -144,6 +145,15 @@ pub fn report_wait_result(gb: &Rc<Omacapture>, path: Option<&std::path::Path>, w
         None => serde_json::json!({"cancelled": true}),
     };
     println!("{v}");
+    let app = gb.app.clone();
+    glib::idle_add_local_once(move || app.quit());
+}
+
+pub fn report_wait_error(gb: &Rc<Omacapture>, message: &str) {
+    if !gb.wait_mode.get() {
+        return;
+    }
+    println!("{}", serde_json::json!({"cancelled": true, "error": message}));
     let app = gb.app.clone();
     glib::idle_add_local_once(move || app.quit());
 }
@@ -229,6 +239,16 @@ fn capture_window(gb: &Rc<Omacapture>, capture: CaptureGuard) {
     with_delay(&gb.clone(), move || {
         start_pick(&gb, overlay::PickMode::Window, capture, |gb, frame, _| {
             crate::postcapture::handle(gb, frame, CaptureMode::Window);
+        });
+    });
+}
+
+fn capture_scroll(gb: &Rc<Omacapture>, auto: bool, capture: CaptureGuard) {
+    let gb = gb.clone();
+    with_delay(&gb.clone(), move || {
+        let mode = if auto { crate::capture::stitch::ScrollMode::Automatic } else { crate::capture::stitch::ScrollMode::Manual };
+        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, _frame, rect| {
+            crate::capture::scroll::begin(gb, rect, mode);
         });
     });
 }
