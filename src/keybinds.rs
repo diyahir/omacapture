@@ -189,7 +189,7 @@ pub fn remember_preset(preset: Option<Preset>) {
 pub fn install(preset: Preset, file: &Path, reload: bool) -> Result<Option<PathBuf>> {
     let existing = std::fs::read_to_string(file).unwrap_or_default();
     let backup = if file.exists() {
-        let b = file.with_extension(format!("lua.bak.{}", chrono::Local::now().format("%Y%m%d%H%M%S")));
+        let b = file.with_extension(format!("lua.bak.{}", jiff::Zoned::now().strftime("%Y%m%d%H%M%S")));
         std::fs::copy(file, &b).with_context(|| format!("backing up {}", file.display()))?;
         Some(b)
     } else {
