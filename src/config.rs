@@ -80,12 +80,18 @@ impl Default for General {
     }
 }
 
+/// `#[serde(default)]` on this field would fill `AfterCapture::default`, which turns copy on.
+fn scroll_after_capture() -> AfterCapture {
+    AfterCapture { save: true, copy: false, quick_access: true, annotate: false }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PostCapture {
     pub fullscreen: AfterCapture,
     pub area: AfterCapture,
     pub window: AfterCapture,
+    #[serde(default = "scroll_after_capture")]
+    pub scroll: AfterCapture,
     pub annotate_export: AfterCapture,
 }
 
@@ -95,6 +101,7 @@ impl Default for PostCapture {
             fullscreen: AfterCapture::default(),
             area: AfterCapture::default(),
             window: AfterCapture::default(),
+            scroll: scroll_after_capture(),
             annotate_export: AfterCapture { save: true, copy: true, quick_access: false, annotate: false },
         }
     }

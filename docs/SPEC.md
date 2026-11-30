@@ -36,6 +36,7 @@ Platform mapping used throughout (macOS concept -> Linux equivalent):
 | Active window | The focused window, no overlay shown | Resolved via compositor focus. |
 | Area + inline annotate | Annotated image | Draw the region, then annotate in place before anything is written. |
 | OCR text | Plain text on the clipboard, no file | QR payloads are appended. |
+| Scrolling | One tall image of a viewport scrolled downward | One monitor. Manual sample/finish/cancel, optional automatic wheel. Editor off unless configured. |
 | Object cutout | Transparent PNG of the subject | **Later.** Needs a segmentation model; listed for completeness. |
 
 Every mode is launchable from: tray/status menu, a global shortcut, and the CLI/D-Bus verb.
@@ -136,6 +137,19 @@ The area overlay stays up after the drag and turns into a mini editor around the
 Subject segmentation to a transparent PNG with an optional safe auto-crop (skip when the subject is
 tiny or the crop would save <8%). Always exports PNG regardless of the configured format.
 
+### 1.7 Scrolling capture
+
+Downward only, and only a region that sits fully on one screen. The area picker selects the viewport; its frozen frame is discarded. Every sample is a new `grim` capture of that rectangle with the cursor left out, after the picker overlay has closed.
+
+A small HUD sits outside the viewport when there is room, and it is hidden while a sample is taken only when it overlaps the viewport. **Sample**, **Finish**, and **Cancel** are buttons on that HUD. `S`, Enter, and Esc do the same when the HUD has keyboard focus; `A` stops automatic scrolling. While automatic scrolling is active, the HUD stays visible so the user can stop or cancel it. The HUD does not grab the keyboard, because an exclusive grab swallows the wheel the page needs. Those controls belong to the capturing process, so they work for the daemon and for `omacapture --wait`, which does not share a process with the daemon.
+
+The page is scrolled by the user (wheel, touchpad, scrollbar, or Page Down). The HUD does not grab the keyboard, so those events reach the page. Sample, Finish, and Cancel are buttons; `S`, `A`, Enter, and Esc work when the HUD has keyboard focus. A pause is not the end of the page. Manual capture ends on Finish or when it hits 32 samples or 16384 px of height.
+
+An ambiguous, reversed, or non-overlapping seam rejects the whole stitch and writes nothing. The result is one frame. There are no intermediate files.
+
+`[post_capture.scroll]` defaults to save on, copy off, quick access on, annotate off. A missing `scroll` key uses that default rather than the copy-on default of the other modes.
+
+`scroll --auto` sends downward wheel notches through `zwlr_virtual_pointer_v1` with no pointer motion, and only while the pointer is already on the region. If the pointer moves, leaves the region, the HUD overlaps the selection, or the protocol is missing, scrolling stops and the session stays manual. Four unchanged samples stop it: that is no progress, not the end of the document. A run that never moved does not save. A run that moved and then stopped saves the stitched prefix.
 ---
 
 ## 2. Post-capture actions
@@ -151,6 +165,8 @@ Each after-capture action is an independent boolean, stored per capture kind. Om
 | `copy_file` | on | Put the image on the clipboard (image/png + file URI in one clipboard offer). |
 | `quick_access` | on | Show a Quick Access card. |
 | `open_annotate` | off | Auto-open the editor. |
+
+Scrolling capture (`post_capture.scroll`) defaults to save on, copy off, quick access on, annotate off.
 
 Ordering is deliberate: (1) optional default canvas preset bake (§2.5), (2) clipboard copy first
 so paste is never delayed by UI work, (3) Quick Access card, (4) optional pin (when requested by

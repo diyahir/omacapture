@@ -59,9 +59,11 @@ omarchy-shell omacapture recheck
 | Where | What |
 | --- | --- |
 | Bar icon | Left click: capture (mode from the widget's `clickMode` setting). Middle click: capture and annotate. Right click: panel |
-| `omarchy-shell omacapture area` | Through the shell service; also `window`, `full`, `annotate`, `ocr`, `history`, `settings`, `edit <path>`, `status` |
-| `omacapture area` | The binary directly; same verbs plus `annotate FILE`, `qa copy\|edit\|open\|delete\|dismiss` for the newest card, `daemon`, `mcp`, and `--wait` for a JSON result |
+| `omarchy-shell omacapture area` | Through the shell service; also `window`, `full`, `scroll`, `annotate`, `ocr`, `history`, `settings`, `edit <path>`, `status` |
+| `omacapture area` | The binary directly; same verbs plus `scroll`, `annotate FILE`, `qa copy\|edit\|open\|delete\|dismiss` for the newest card, `daemon`, `mcp`, and `--wait` for a JSON result |
 | `omacapture FILE` | Opens a file in the editor, so `OMARCHY_SCREENSHOT_EDITOR=omacapture` routes Omarchy's own screenshot notification into Omacapture |
+
+Scrolling capture (`omacapture scroll`, also the bar panel) stitches a downward scroll of one region into a single image. Scroll the page, then Sample; Finish saves through the normal post-capture path and Cancel discards the frames. The editor stays off unless `[post_capture.scroll] annotate` is on. `scroll --auto` scrolls with a virtual pointer while the pointer is already on that region and does not move the pointer. If the pointer is elsewhere, or the compositor has no virtual pointer, the session stays manual.
 
 ### Keybindings
 
@@ -128,6 +130,11 @@ copy = true
 quick_access = true
 annotate = false
 
+[post_capture.scroll]                     # scrolling capture; copy stays off
+save = true
+copy = false
+quick_access = true
+annotate = false
 [post_capture.annotate_export]            # what a save from the editor does
 save = true
 copy = true
