@@ -21,7 +21,7 @@
     "defaultSection": "right",
     "defaults": { "clickMode": "area" },
     "schema": [
-      { "key": "clickMode", "type": "string", "label": "Left-click capture mode (area, window, full, annotate, ocr)" }
+      { "key": "clickMode", "type": "string", "label": "Left-click capture mode (area, window, full, scroll, scroll-auto, annotate, ocr)" }
     ]
   }
 }

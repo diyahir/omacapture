@@ -63,8 +63,8 @@ pub fn open(gb: &Rc<Omacapture>) {
                 label.set_max_width_chars(24);
                 label.add_css_class("caption");
                 card.append(&label);
-                let when = chrono::DateTime::from_timestamp(e.created_at, 0)
-                    .map(|t| t.with_timezone(&chrono::Local).format("%b %-d, %H:%M").to_string())
+                let when = jiff::Timestamp::from_second(e.created_at)
+                    .map(|t| t.to_zoned(jiff::tz::TimeZone::system()).strftime("%b %-d, %H:%M").to_string())
                     .unwrap_or_default();
                 let sub = gtk::Label::new(Some(&format!("{when}  ·  {}×{}", e.width, e.height)));
                 sub.add_css_class("dim-label");
@@ -99,7 +99,7 @@ pub fn open(gb: &Rc<Omacapture>) {
                 {
                     let p = e.path.clone();
                     openb.connect_clicked(move |_| {
-                        let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+                        let _ = crate::paths::open_external(&p);
                     });
                 }
                 {

@@ -1,6 +1,9 @@
 pub mod grim;
 pub mod hypr;
 pub mod overlay;
+pub mod scroll;
+pub mod stitch;
+pub mod vpointer;
 
 use serde::{Deserialize, Serialize};
 
@@ -55,6 +58,7 @@ pub enum CaptureMode {
     Fullscreen,
     Area,
     Window,
+    Scroll,
     AnnotateExport,
 }
 

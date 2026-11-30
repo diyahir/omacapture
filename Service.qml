@@ -9,7 +9,7 @@ import "Model.js" as Model
 // daemon resident so the capture hotkey responds instantly, and exposes an
 // IPC target so keybindings, the bar widget, and scripts trigger captures
 // through the shell:
-//   omarchy-shell omacapture area | window | full | annotate | ocr | history | settings
+//   omarchy-shell omacapture area | window | full | scroll | scroll-auto | annotate | ocr | history | settings
 Item {
   id: root
 
@@ -74,6 +74,8 @@ Item {
     function area(): string { return root.capture("area") }
     function window(): string { return root.capture("window") }
     function full(): string { return root.capture("full") }
+    function scroll(): string { return root.capture("scroll") }
+    function scrollAuto(): string { return root.capture("scroll-auto") }
     function annotate(): string { return root.capture("annotate") }
     function ocr(): string { return root.capture("ocr") }
     function history(): string { return root.capture("history") }

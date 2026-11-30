@@ -8,7 +8,7 @@ use crate::{Cli, Command};
 use clap::Parser;
 use gtk::prelude::*;
 use gtk::{gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub struct Omacapture {
@@ -19,8 +19,28 @@ pub struct Omacapture {
     pub last_area: RefCell<Option<Rect>>,
     /// `--wait`: print a JSON result line to stdout when the capture completes, then quit.
     pub wait_mode: std::cell::Cell<bool>,
+    capture_active: Rc<Cell<bool>>,
     _config_monitor: RefCell<Option<gio::FileMonitor>>,
     _hold: RefCell<Option<gio::ApplicationHoldGuard>>,
+}
+
+/// Held for a whole capture, so a second shortcut press cannot stack another one.
+pub struct CaptureGuard(Rc<Cell<bool>>);
+
+impl CaptureGuard {
+    fn acquire(active: &Rc<Cell<bool>>) -> Option<Self> {
+        if active.replace(true) {
+            None
+        } else {
+            Some(Self(active.clone()))
+        }
+    }
+}
+
+impl Drop for CaptureGuard {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
 }
 
 thread_local! {
@@ -55,6 +75,7 @@ pub fn run() -> glib::ExitCode {
             quick_access: RefCell::new(QuickAccessPanel::new()),
             last_area: RefCell::new(None),
             wait_mode: std::cell::Cell::new(false),
+            capture_active: Rc::new(Cell::new(false)),
             _config_monitor: RefCell::new(config_monitor),
             _hold: RefCell::new(None),
         });
@@ -89,10 +110,20 @@ pub fn dispatch(gb: &Rc<Omacapture>, cmd: Command) {
             *gb._hold.borrow_mut() = Some(gb.app.hold());
             tracing::info!("daemon running");
         }
-        Command::Full => capture_fullscreen(gb),
-        Command::Area { annotate } => capture_area(gb, annotate),
-        Command::Window => capture_window(gb),
-        Command::Ocr => capture_ocr(gb),
+        Command::Full | Command::Area { .. } | Command::Window | Command::Scroll { .. } | Command::Ocr => {
+            let Some(capture) = CaptureGuard::acquire(&gb.capture_active) else {
+                tracing::debug!("capture already active");
+                return;
+            };
+            match cmd {
+                Command::Full => capture_fullscreen(gb, capture),
+                Command::Area { annotate } => capture_area(gb, annotate, capture),
+                Command::Window => capture_window(gb, capture),
+                Command::Scroll { auto } => capture_scroll(gb, auto, capture),
+                Command::Ocr => capture_ocr(gb, capture),
+                _ => unreachable!(),
+            }
+        }
         Command::Annotate { file } => crate::annotate::open_file(gb, &file),
         Command::History => crate::history::browser::open(gb),
         Command::Settings => crate::annotate::preferences::open(gb),
@@ -119,6 +150,15 @@ pub fn report_wait_result(gb: &Rc<Omacapture>, path: Option<&std::path::Path>, w
     glib::idle_add_local_once(move || app.quit());
 }
 
+pub fn report_wait_error(gb: &Rc<Omacapture>, message: &str) {
+    if !gb.wait_mode.get() {
+        return;
+    }
+    println!("{}", serde_json::json!({"cancelled": true, "error": message}));
+    let app = gb.app.clone();
+    glib::idle_add_local_once(move || app.quit());
+}
+
 fn with_delay(gb: &Rc<Omacapture>, f: impl FnOnce() + 'static) {
     let delay = gb.config.get().general.delay_ms;
     if delay == 0 {
@@ -132,33 +172,41 @@ fn with_delay(gb: &Rc<Omacapture>, f: impl FnOnce() + 'static) {
     }
 }
 
-fn capture_fullscreen(gb: &Rc<Omacapture>) {
+fn capture_fullscreen(gb: &Rc<Omacapture>, capture: CaptureGuard) {
     let gb = gb.clone();
     with_delay(&gb.clone(), move || {
-        let cfg = gb.config.get();
-        let monitors = crate::capture::hypr::monitors().unwrap_or_default();
-        if monitors.is_empty() {
-            match crate::capture::grim::capture_region(Rect::new(0, 0, 0, 0), 1.0, cfg.general.include_cursor) {
-                Ok(frame) => {
-                    crate::postcapture::handle(&gb, frame, CaptureMode::Fullscreen);
+        let cursor = gb.config.get().general.include_cursor;
+        let hold = gb.app.hold();
+        glib::spawn_future_local(async move {
+            let frames = gio::spawn_blocking(move || {
+                let monitors = crate::capture::hypr::monitors().unwrap_or_default();
+                if monitors.is_empty() {
+                    return vec![crate::capture::grim::capture_region(Rect::new(0, 0, 0, 0), 1.0, cursor)];
                 }
-                Err(e) => tracing::error!("{e}"),
-            }
-            return;
-        }
-        // One file per monitor, like the original.
-        for m in monitors {
-            match crate::capture::grim::capture_output(&m.name, m.scale, cfg.general.include_cursor) {
-                Ok(frame) => {
-                    crate::postcapture::handle(&gb, frame, CaptureMode::Fullscreen);
+                // One file per monitor, like the original.
+                monitors.iter().map(|m| crate::capture::grim::capture_output(&m.name, m.scale, cursor)).collect()
+            })
+            .await
+            .unwrap_or_default();
+            for frame in frames {
+                match frame {
+                    Ok(frame) => {
+                        crate::postcapture::handle(&gb, frame, CaptureMode::Fullscreen);
+                    }
+                    Err(e) => tracing::error!("{e}"),
                 }
-                Err(e) => tracing::error!("{e}"),
             }
-        }
+            drop((hold, capture));
+        });
     });
 }
 
-fn start_pick(gb: &Rc<Omacapture>, mode: overlay::PickMode, on_frame: impl FnOnce(&Rc<Omacapture>, Frame, Rect) + 'static) {
+fn start_pick(
+    gb: &Rc<Omacapture>,
+    mode: overlay::PickMode,
+    capture: CaptureGuard,
+    on_frame: impl FnOnce(&Rc<Omacapture>, Frame, Rect, CaptureGuard) + 'static,
+) {
     let cfg = gb.config.get();
     let remembered = if cfg.general.remember_last_area { *gb.last_area.borrow() } else { None };
     let hold = gb.app.hold();
@@ -167,7 +215,7 @@ fn start_pick(gb: &Rc<Omacapture>, mode: overlay::PickMode, on_frame: impl FnOnc
         match sel {
             Some(sel) => {
                 *gb2.last_area.borrow_mut() = Some(sel.rect);
-                on_frame(&gb2, sel.frame, sel.rect);
+                on_frame(&gb2, sel.frame, sel.rect, capture);
             }
             None => report_wait_result(&gb2, None, 0, 0),
         }
@@ -175,10 +223,10 @@ fn start_pick(gb: &Rc<Omacapture>, mode: overlay::PickMode, on_frame: impl FnOnc
     });
 }
 
-fn capture_area(gb: &Rc<Omacapture>, inline_annotate: bool) {
+fn capture_area(gb: &Rc<Omacapture>, inline_annotate: bool, capture: CaptureGuard) {
     let gb = gb.clone();
     with_delay(&gb.clone(), move || {
-        start_pick(&gb, overlay::PickMode::Region, move |gb, frame, _| {
+        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, frame, _, _| {
             if inline_annotate {
                 crate::annotate::open(gb, frame, None);
             } else {
@@ -188,51 +236,107 @@ fn capture_area(gb: &Rc<Omacapture>, inline_annotate: bool) {
     });
 }
 
-fn capture_window(gb: &Rc<Omacapture>) {
+fn capture_window(gb: &Rc<Omacapture>, capture: CaptureGuard) {
     let gb = gb.clone();
     with_delay(&gb.clone(), move || {
-        start_pick(&gb, overlay::PickMode::Window, |gb, frame, _| {
+        start_pick(&gb, overlay::PickMode::Window, capture, |gb, frame, _, _| {
             crate::postcapture::handle(gb, frame, CaptureMode::Window);
         });
     });
 }
 
-fn capture_ocr(gb: &Rc<Omacapture>) {
+fn capture_scroll(gb: &Rc<Omacapture>, auto: bool, capture: CaptureGuard) {
     let gb = gb.clone();
-    start_pick(&gb.clone(), overlay::PickMode::Region, move |gb, frame, _| {
-        let cfg = gb.config.get();
-        let app = gb.app.clone();
-        let png = match crate::export::encode_png(&frame.image) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::error!("{e}");
-                return;
-            }
-        };
-        let hold = RefCell::new(Some(app.hold()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let langs = cfg.ocr.languages.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::ocr::recognize(&png, &langs));
-        });
-        glib::timeout_add_local(std::time::Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(Ok(text)) => {
-                let preview: String = text.chars().take(160).collect();
-                if cfg.ocr.copy_to_clipboard {
-                    let _ = crate::clipboard::copy_text(&text);
-                }
-                let title = if text.is_empty() { "No text found" } else { "Text copied to clipboard" };
-                crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", title, &preview, None);
-                hold.borrow_mut().take();
-                glib::ControlFlow::Break
-            }
-            Ok(Err(e)) => {
-                crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", "OCR failed", &e.to_string(), None);
-                hold.borrow_mut().take();
-                glib::ControlFlow::Break
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+    with_delay(&gb.clone(), move || {
+        let mode = if auto { crate::capture::stitch::ScrollMode::Automatic } else { crate::capture::stitch::ScrollMode::Manual };
+        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, _frame, rect, capture| {
+            crate::capture::scroll::begin(gb, rect, mode, capture);
         });
     });
+}
+
+fn capture_ocr(gb: &Rc<Omacapture>, capture: CaptureGuard) {
+    let gb = gb.clone();
+    with_delay(&gb.clone(), move || {
+        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, frame, _, _| {
+            let cfg = gb.config.get();
+            let app = gb.app.clone();
+            let png = match crate::export::encode_png(&frame.image) {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::error!("{e}");
+                    return;
+                }
+            };
+            let hold = RefCell::new(Some(app.hold()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let langs = cfg.ocr.languages.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::ocr::recognize(&png, &langs));
+            });
+            glib::timeout_add_local(std::time::Duration::from_millis(50), move || match rx.try_recv() {
+                Ok(Ok(text)) => {
+                    let preview: String = text.chars().take(160).collect();
+                    if cfg.ocr.copy_to_clipboard {
+                        let _ = crate::clipboard::copy_text(&text);
+                    }
+                    let title = if text.is_empty() { "No text found" } else { "Text copied to clipboard" };
+                    crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", title, &preview, None);
+                    hold.borrow_mut().take();
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(e)) => {
+                    crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", "OCR failed", &e.to_string(), None);
+                    hold.borrow_mut().take();
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(_) => glib::ControlFlow::Break,
+            });
+        });
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_rejects_overlap_and_retries_after_drop() {
+        let active = Rc::new(Cell::new(false));
+        let capture = CaptureGuard::acquire(&active).unwrap();
+        assert!(CaptureGuard::acquire(&active).is_none());
+        assert!(CaptureGuard::acquire(&active).is_none());
+        drop(capture);
+        assert!(CaptureGuard::acquire(&active).is_some());
+    }
+
+    #[test]
+    fn capture_stays_active_until_completion_callback_returns() {
+        let active = Rc::new(Cell::new(false));
+        let capture = CaptureGuard::acquire(&active).unwrap();
+        let complete = || {
+            assert!(CaptureGuard::acquire(&active).is_none());
+            drop(capture);
+        };
+        assert!(CaptureGuard::acquire(&active).is_none());
+        complete();
+        assert!(CaptureGuard::acquire(&active).is_some());
+    }
+
+    #[test]
+    fn capture_retries_after_error_or_cancelled_callback() {
+        fn fail(active: &Rc<Cell<bool>>) -> Result<(), ()> {
+            let _capture = CaptureGuard::acquire(active).unwrap();
+            Err(())
+        }
+
+        let active = Rc::new(Cell::new(false));
+        assert!(fail(&active).is_err());
+        let capture = CaptureGuard::acquire(&active).unwrap();
+        let cancel = move || drop(capture);
+        assert!(CaptureGuard::acquire(&active).is_none());
+        drop(cancel);
+        assert!(CaptureGuard::acquire(&active).is_some());
+    }
 }

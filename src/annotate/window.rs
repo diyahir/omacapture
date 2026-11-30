@@ -1444,7 +1444,7 @@ impl EditorWindow {
             "open-external",
             Box::new(move || {
                 if let Some(p) = t.source.borrow().clone() {
-                    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+                    let _ = crate::paths::open_external(p);
                 }
             }),
         );
@@ -1537,7 +1537,7 @@ impl EditorWindow {
         let cfg = self.gb.config.get();
         let name =
             self.source.borrow().as_ref().and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string())).unwrap_or_else(|| {
-                format!("{}.{}", chrono::Local::now().format(&cfg.general.filename_pattern), cfg.general.format.extension())
+                format!("{}.{}", jiff::Zoned::now().strftime(&cfg.general.filename_pattern), cfg.general.format.extension())
             });
         dialog.set_initial_name(Some(&name));
         dialog.set_initial_folder(Some(&gio::File::for_path(&cfg.general.save_folder)));

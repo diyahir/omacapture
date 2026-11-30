@@ -80,12 +80,18 @@ impl Default for General {
     }
 }
 
+/// `#[serde(default)]` on this field would fill `AfterCapture::default`, which turns copy on.
+fn scroll_after_capture() -> AfterCapture {
+    AfterCapture { save: true, copy: false, quick_access: true, annotate: false }
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PostCapture {
     pub fullscreen: AfterCapture,
     pub area: AfterCapture,
     pub window: AfterCapture,
+    #[serde(default = "scroll_after_capture")]
+    pub scroll: AfterCapture,
     pub annotate_export: AfterCapture,
 }
 
@@ -95,6 +101,7 @@ impl Default for PostCapture {
             fullscreen: AfterCapture::default(),
             area: AfterCapture::default(),
             window: AfterCapture::default(),
+            scroll: scroll_after_capture(),
             annotate_export: AfterCapture { save: true, copy: true, quick_access: false, annotate: false },
         }
     }
@@ -508,14 +515,13 @@ impl Config {
 
 /// A strftime pattern must be well formed and must stay inside the save folder.
 pub fn validate_filename_pattern(pattern: &str) -> Result<()> {
-    use chrono::format::{Item, StrftimeItems};
     if pattern.trim().is_empty() {
         anyhow::bail!("filename_pattern must not be empty");
     }
     if pattern.contains('/') || pattern.contains('\\') || pattern.contains("..") {
         anyhow::bail!("filename_pattern must not contain path separators or '..'");
     }
-    if StrftimeItems::new(pattern).any(|i| matches!(i, Item::Error)) {
+    if jiff::fmt::strtime::format(pattern, &jiff::Zoned::now()).is_err() {
         anyhow::bail!("filename_pattern contains an invalid strftime specifier");
     }
     Ok(())
@@ -550,5 +556,18 @@ mod tests {
         assert!(cfg.merge_json(&patch).is_err());
         assert_eq!(cfg.general.quality, 80);
         assert_eq!(cfg.keybinds.preset.as_deref(), Some("print"));
+    }
+}
+
+#[cfg(test)]
+mod filename_pattern_tests {
+    use super::validate_filename_pattern;
+
+    #[test]
+    fn accepts_strftime_and_rejects_malformed_patterns() {
+        assert!(validate_filename_pattern("Screenshot %Y-%m-%d at %H.%M.%S %-d %.3f").is_ok());
+        for bad in ["%", "shot %J", "a/%Y"] {
+            assert!(validate_filename_pattern(bad).is_err(), "{bad}");
+        }
     }
 }

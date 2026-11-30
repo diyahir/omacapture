@@ -69,3 +69,8 @@ pub fn sweep_temp(max_age_days: u32) {
         }
     }
 }
+
+/// Open a file in the user's default app, without our renderer override.
+pub fn open_external(path: impl AsRef<std::ffi::OsStr>) -> std::io::Result<std::process::Child> {
+    std::process::Command::new("xdg-open").arg(path).env_remove("GSK_RENDERER").spawn()
+}
