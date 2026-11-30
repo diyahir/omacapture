@@ -525,7 +525,7 @@ fn call_tool(name: &str, args: &Value) -> Result<Vec<Value>> {
             let entries = h.list(str_arg(args, "search").unwrap_or(""), int_arg(args, "limit").unwrap_or(20).clamp(1, 500) as u32)?;
             let v: Vec<Value> = entries
                 .iter()
-                .map(|e| json!({"id": e.id, "path": e.path, "created_at": chrono::DateTime::from_timestamp(e.created_at, 0).map(|t| t.to_rfc3339()).unwrap_or_default(), "width": e.width, "height": e.height, "editable_session": e.session_path.is_some()}))
+                .map(|e| json!({"id": e.id, "path": e.path, "created_at": jiff::Timestamp::from_second(e.created_at).map(|t| t.display_with_offset(jiff::tz::Offset::UTC).to_string()).unwrap_or_default(), "width": e.width, "height": e.height, "editable_session": e.session_path.is_some()}))
                 .collect();
             Ok(vec![text(serde_json::to_string_pretty(&v)?)])
         }
