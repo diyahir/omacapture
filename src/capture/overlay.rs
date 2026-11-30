@@ -7,7 +7,7 @@
 
 use super::{hypr, Frame, Rect};
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -68,9 +68,44 @@ pub fn pick(
         return;
     }
     let started = std::time::Instant::now();
-    let cursor = hypr::cursor_pos().map(|c| (c.x as f64, c.y as f64)).unwrap_or((0.0, 0.0));
-    let windows = if hypr::is_hyprland() { hypr::visible_windows().unwrap_or_default() } else { Vec::new() };
+    let app = app.as_ref().clone();
+    // hyprctl and grim run on a worker so the daemon's other windows stay live.
+    let names: Vec<String> = monitors.iter().map(|m| m.connector().map(|s| s.to_string()).unwrap_or_default()).collect();
+    glib::spawn_future_local(async move {
+        let job = gio::spawn_blocking(move || {
+            // One grim per output, in parallel: the freeze costs one capture, not one per monitor.
+            let captured = std::thread::scope(|scope| {
+                let jobs: Vec<_> = names.iter().map(|n| scope.spawn(move || super::grim::capture_output(n, 1.0, include_cursor))).collect();
+                let cursor = hypr::cursor_pos().map(|c| (c.x as f64, c.y as f64)).unwrap_or((0.0, 0.0));
+                let windows = if hypr::is_hyprland() { hypr::visible_windows().unwrap_or_default() } else { Vec::new() };
+                let frames: Vec<_> =
+                    jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("grim thread panicked")))).collect();
+                (cursor, windows, frames)
+            });
+            (names, captured)
+        })
+        .await;
+        let Ok((names, (cursor, windows, frames))) = job else {
+            on_done(None);
+            return;
+        };
+        tracing::debug!("pick: frozen {:?}", started.elapsed());
+        show(&app, mode, remembered, monitors, names, cursor, windows, frames, on_done);
+    });
+}
 
+#[allow(clippy::too_many_arguments)]
+fn show(
+    app: &gtk::Application,
+    mode: PickMode,
+    remembered: Option<Rect>,
+    monitors: Vec<gdk::Monitor>,
+    names: Vec<String>,
+    cursor: (f64, f64),
+    windows: Vec<hypr::Client>,
+    frames: Vec<anyhow::Result<Frame>>,
+    on_done: impl FnOnce(Option<Selection>) + 'static,
+) {
     let state = Rc::new(RefCell::new(State {
         mode,
         drag_start: None,
@@ -83,14 +118,6 @@ pub fn pick(
         finished: false,
         on_done: Some(Box::new(on_done)),
     }));
-
-    // One grim per output, in parallel: the freeze costs one capture, not one per monitor.
-    let names: Vec<String> = monitors.iter().map(|m| m.connector().map(|s| s.to_string()).unwrap_or_default()).collect();
-    let frames: Vec<_> = std::thread::scope(|scope| {
-        let jobs: Vec<_> = names.iter().map(|n| scope.spawn(move || super::grim::capture_output(n, 1.0, include_cursor))).collect();
-        jobs.into_iter().map(|j| j.join().expect("grim thread")).collect()
-    });
-    tracing::info!("pick: frozen {:?}", started.elapsed());
 
     let mut views = Vec::new();
     for ((monitor, name), frame) in monitors.iter().zip(&names).zip(frames) {
@@ -145,15 +172,6 @@ pub fn pick(
         install_draw(&area, &state, i);
         install_input(&area, &window, &state, logical);
         window.present();
-        let first = std::cell::Cell::new(true);
-        area.add_tick_callback(move |_, _| {
-            if first.replace(false) {
-                glib::ControlFlow::Continue
-            } else {
-                tracing::info!("pick: frame {i} {:?}", started.elapsed());
-                glib::ControlFlow::Break
-            }
-        });
     }
     // Refresh the hover state under the initial cursor position.
     update_hover(&state);

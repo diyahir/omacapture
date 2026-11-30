@@ -24,7 +24,8 @@ pub struct Omacapture {
     _hold: RefCell<Option<gio::ApplicationHoldGuard>>,
 }
 
-struct CaptureGuard(Rc<Cell<bool>>);
+/// Held for a whole capture, so a second shortcut press cannot stack another one.
+pub struct CaptureGuard(Rc<Cell<bool>>);
 
 impl CaptureGuard {
     fn acquire(active: &Rc<Cell<bool>>) -> Option<Self> {
@@ -174,27 +175,29 @@ fn with_delay(gb: &Rc<Omacapture>, f: impl FnOnce() + 'static) {
 fn capture_fullscreen(gb: &Rc<Omacapture>, capture: CaptureGuard) {
     let gb = gb.clone();
     with_delay(&gb.clone(), move || {
-        let _capture = capture;
-        let cfg = gb.config.get();
-        let monitors = crate::capture::hypr::monitors().unwrap_or_default();
-        if monitors.is_empty() {
-            match crate::capture::grim::capture_region(Rect::new(0, 0, 0, 0), 1.0, cfg.general.include_cursor) {
-                Ok(frame) => {
-                    crate::postcapture::handle(&gb, frame, CaptureMode::Fullscreen);
+        let cursor = gb.config.get().general.include_cursor;
+        let hold = gb.app.hold();
+        glib::spawn_future_local(async move {
+            let frames = gio::spawn_blocking(move || {
+                let monitors = crate::capture::hypr::monitors().unwrap_or_default();
+                if monitors.is_empty() {
+                    return vec![crate::capture::grim::capture_region(Rect::new(0, 0, 0, 0), 1.0, cursor)];
                 }
-                Err(e) => tracing::error!("{e}"),
-            }
-            return;
-        }
-        // One file per monitor, like the original.
-        for m in monitors {
-            match crate::capture::grim::capture_output(&m.name, m.scale, cfg.general.include_cursor) {
-                Ok(frame) => {
-                    crate::postcapture::handle(&gb, frame, CaptureMode::Fullscreen);
+                // One file per monitor, like the original.
+                monitors.iter().map(|m| crate::capture::grim::capture_output(&m.name, m.scale, cursor)).collect()
+            })
+            .await
+            .unwrap_or_default();
+            for frame in frames {
+                match frame {
+                    Ok(frame) => {
+                        crate::postcapture::handle(&gb, frame, CaptureMode::Fullscreen);
+                    }
+                    Err(e) => tracing::error!("{e}"),
                 }
-                Err(e) => tracing::error!("{e}"),
             }
-        }
+            drop((hold, capture));
+        });
     });
 }
 
@@ -202,7 +205,7 @@ fn start_pick(
     gb: &Rc<Omacapture>,
     mode: overlay::PickMode,
     capture: CaptureGuard,
-    on_frame: impl FnOnce(&Rc<Omacapture>, Frame, Rect) + 'static,
+    on_frame: impl FnOnce(&Rc<Omacapture>, Frame, Rect, CaptureGuard) + 'static,
 ) {
     let cfg = gb.config.get();
     let remembered = if cfg.general.remember_last_area { *gb.last_area.borrow() } else { None };
@@ -212,19 +215,18 @@ fn start_pick(
         match sel {
             Some(sel) => {
                 *gb2.last_area.borrow_mut() = Some(sel.rect);
-                on_frame(&gb2, sel.frame, sel.rect);
+                on_frame(&gb2, sel.frame, sel.rect, capture);
             }
             None => report_wait_result(&gb2, None, 0, 0),
         }
         drop(hold);
-        drop(capture);
     });
 }
 
 fn capture_area(gb: &Rc<Omacapture>, inline_annotate: bool, capture: CaptureGuard) {
     let gb = gb.clone();
     with_delay(&gb.clone(), move || {
-        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, frame, _| {
+        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, frame, _, _| {
             if inline_annotate {
                 crate::annotate::open(gb, frame, None);
             } else {
@@ -237,7 +239,7 @@ fn capture_area(gb: &Rc<Omacapture>, inline_annotate: bool, capture: CaptureGuar
 fn capture_window(gb: &Rc<Omacapture>, capture: CaptureGuard) {
     let gb = gb.clone();
     with_delay(&gb.clone(), move || {
-        start_pick(&gb, overlay::PickMode::Window, capture, |gb, frame, _| {
+        start_pick(&gb, overlay::PickMode::Window, capture, |gb, frame, _, _| {
             crate::postcapture::handle(gb, frame, CaptureMode::Window);
         });
     });
@@ -247,48 +249,50 @@ fn capture_scroll(gb: &Rc<Omacapture>, auto: bool, capture: CaptureGuard) {
     let gb = gb.clone();
     with_delay(&gb.clone(), move || {
         let mode = if auto { crate::capture::stitch::ScrollMode::Automatic } else { crate::capture::stitch::ScrollMode::Manual };
-        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, _frame, rect| {
-            crate::capture::scroll::begin(gb, rect, mode);
+        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, _frame, rect, capture| {
+            crate::capture::scroll::begin(gb, rect, mode, capture);
         });
     });
 }
 
 fn capture_ocr(gb: &Rc<Omacapture>, capture: CaptureGuard) {
     let gb = gb.clone();
-    start_pick(&gb.clone(), overlay::PickMode::Region, capture, move |gb, frame, _| {
-        let cfg = gb.config.get();
-        let app = gb.app.clone();
-        let png = match crate::export::encode_png(&frame.image) {
-            Ok(b) => b,
-            Err(e) => {
-                tracing::error!("{e}");
-                return;
-            }
-        };
-        let hold = RefCell::new(Some(app.hold()));
-        let (tx, rx) = std::sync::mpsc::channel();
-        let langs = cfg.ocr.languages.clone();
-        std::thread::spawn(move || {
-            let _ = tx.send(crate::ocr::recognize(&png, &langs));
-        });
-        glib::timeout_add_local(std::time::Duration::from_millis(50), move || match rx.try_recv() {
-            Ok(Ok(text)) => {
-                let preview: String = text.chars().take(160).collect();
-                if cfg.ocr.copy_to_clipboard {
-                    let _ = crate::clipboard::copy_text(&text);
+    with_delay(&gb.clone(), move || {
+        start_pick(&gb, overlay::PickMode::Region, capture, move |gb, frame, _, _| {
+            let cfg = gb.config.get();
+            let app = gb.app.clone();
+            let png = match crate::export::encode_png(&frame.image) {
+                Ok(b) => b,
+                Err(e) => {
+                    tracing::error!("{e}");
+                    return;
                 }
-                let title = if text.is_empty() { "No text found" } else { "Text copied to clipboard" };
-                crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", title, &preview, None);
-                hold.borrow_mut().take();
-                glib::ControlFlow::Break
-            }
-            Ok(Err(e)) => {
-                crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", "OCR failed", &e.to_string(), None);
-                hold.borrow_mut().take();
-                glib::ControlFlow::Break
-            }
-            Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
-            Err(_) => glib::ControlFlow::Break,
+            };
+            let hold = RefCell::new(Some(app.hold()));
+            let (tx, rx) = std::sync::mpsc::channel();
+            let langs = cfg.ocr.languages.clone();
+            std::thread::spawn(move || {
+                let _ = tx.send(crate::ocr::recognize(&png, &langs));
+            });
+            glib::timeout_add_local(std::time::Duration::from_millis(50), move || match rx.try_recv() {
+                Ok(Ok(text)) => {
+                    let preview: String = text.chars().take(160).collect();
+                    if cfg.ocr.copy_to_clipboard {
+                        let _ = crate::clipboard::copy_text(&text);
+                    }
+                    let title = if text.is_empty() { "No text found" } else { "Text copied to clipboard" };
+                    crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", title, &preview, None);
+                    hold.borrow_mut().take();
+                    glib::ControlFlow::Break
+                }
+                Ok(Err(e)) => {
+                    crate::notify::send(app.upcast_ref::<gtk::Application>(), "ocr", "OCR failed", &e.to_string(), None);
+                    hold.borrow_mut().take();
+                    glib::ControlFlow::Break
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => glib::ControlFlow::Continue,
+                Err(_) => glib::ControlFlow::Break,
+            });
         });
     });
 }

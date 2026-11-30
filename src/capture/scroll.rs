@@ -17,7 +17,7 @@ use super::grim;
 use super::stitch::{self, Direction, Limits, Sample, ScrollMode, StitchError, Viewport};
 use super::vpointer;
 use super::{hypr, Frame, Rect};
-use crate::app::Omacapture;
+use crate::app::{CaptureGuard, Omacapture};
 use crate::capture::CaptureMode;
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -50,7 +50,7 @@ struct Session {
     phase: Phase,
     released: bool,
     cancel_flag: Arc<AtomicBool>,
-    hold: Option<gio::ApplicationHoldGuard>,
+    hold: Option<(gio::ApplicationHoldGuard, CaptureGuard)>,
     seq: u32,
     auto: bool,
     still: u32,
@@ -63,7 +63,7 @@ thread_local! {
     static LIVE: RefCell<Vec<Rc<RefCell<Session>>>> = const { RefCell::new(Vec::new()) };
 }
 
-pub fn begin(gb: &Rc<Omacapture>, rect: Rect, mode: ScrollMode) {
+pub fn begin(gb: &Rc<Omacapture>, rect: Rect, mode: ScrollMode, capture: CaptureGuard) {
     let (viewport, monitor, output) = match resolve(rect) {
         Ok(v) => v,
         Err(msg) => {
@@ -73,7 +73,7 @@ pub fn begin(gb: &Rc<Omacapture>, rect: Rect, mode: ScrollMode) {
         }
     };
 
-    let hold = gb.app.hold();
+    let hold = (gb.app.hold(), capture);
     let cancel_flag = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&cancel_flag);
     let (tx, rx) = mpsc::channel();
@@ -135,7 +135,7 @@ fn open_hud(
     monitor: gdk::Monitor,
     output: Rect,
     image: image::RgbaImage,
-    hold: gio::ApplicationHoldGuard,
+    hold: (gio::ApplicationHoldGuard, CaptureGuard),
     cancel_flag: Arc<AtomicBool>,
     limits: Limits,
     mode: ScrollMode,
@@ -153,7 +153,8 @@ fn open_hud(
     window.set_anchor(Edge::Left, true);
     window.set_margin(Edge::Left, (hud.x - output.x).max(0));
     window.set_margin(Edge::Top, (hud.y - output.y).max(0));
-    window.set_exclusive_zone(0);
+    // -1: margins count from the output edge, not below the bar, as place_hud assumes.
+    window.set_exclusive_zone(-1);
     window.set_keyboard_mode(KeyboardMode::OnDemand);
     window.set_decorated(false);
     window.set_resizable(false);
@@ -734,7 +735,13 @@ fn request_finish(s: &Rc<RefCell<Session>>) {
     window.close();
 }
 
-fn spawn_stitch(samples: Vec<Sample>, scale: f64, limits: Limits, gb: Rc<Omacapture>, hold: Option<gio::ApplicationHoldGuard>) {
+fn spawn_stitch(
+    samples: Vec<Sample>,
+    scale: f64,
+    limits: Limits,
+    gb: Rc<Omacapture>,
+    hold: Option<(gio::ApplicationHoldGuard, CaptureGuard)>,
+) {
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let _ = tx.send(stitch::stitch(&samples, Direction::Down, &limits, scale));

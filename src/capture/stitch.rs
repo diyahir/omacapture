@@ -224,7 +224,7 @@ pub fn measure(prev: &RgbaImage, next: &RgbaImage, limits: &Limits, scale: f64) 
 }
 
 fn distinct(best: u64, second: u64) -> bool {
-    second > best.saturating_add(12) && second * 2 > best.saturating_mul(3).max(1)
+    second > best.saturating_add(12) && second.saturating_mul(2) > best.saturating_mul(3).max(1)
 }
 
 fn min_overlap_rows(h: u32, limits: &Limits) -> u32 {
@@ -316,27 +316,10 @@ fn mean_at(prev: &Rows, next: &Rows, dy: i32, y0: u32, y1: u32) -> Option<u64> {
 
 /// `(dy, best mean, second mean)`. Second ignores shifts within [`SHOULDER`] of the winner.
 fn best_shift(prev: &Rows, next: &Rows, max_shift: i32, y0: u32, y1: u32) -> Option<(i32, u64, u64)> {
-    let mut best_dy = 0i32;
-    let mut best = u64::MAX;
-    for dy in -max_shift..=max_shift {
-        let Some(mean) = mean_at(prev, next, dy, y0, y1) else { continue };
-        if mean < best {
-            best = mean;
-            best_dy = dy;
-        }
-    }
-    if best == u64::MAX {
-        return None;
-    }
-    let mut second = u64::MAX;
-    for dy in -max_shift..=max_shift {
-        if (dy - best_dy).abs() <= SHOULDER {
-            continue;
-        }
-        if let Some(mean) = mean_at(prev, next, dy, y0, y1) {
-            second = second.min(mean);
-        }
-    }
+    let means: Vec<(i32, u64)> = (-max_shift..=max_shift).filter_map(|dy| Some((dy, mean_at(prev, next, dy, y0, y1)?))).collect();
+    // The first of equal means wins, as the smallest shift.
+    let &(best_dy, best) = means.iter().reduce(|a, b| if b.1 < a.1 { b } else { a })?;
+    let second = means.iter().filter(|m| (m.0 - best_dy).abs() > SHOULDER).map(|m| m.1).min().unwrap_or(u64::MAX);
     Some((best_dy, best, second))
 }
 

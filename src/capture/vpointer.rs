@@ -1,11 +1,14 @@
 //! One downward wheel notch through `zwlr_virtual_pointer_v1`.
 //!
-//! This never sends `motion` or `motion_absolute`. Hyprland warps the real
-//! cursor on absolute motion, and automatic scrolling has to leave it put.
+//! This never sends `motion_absolute`: Hyprland warps the real cursor on it, and
+//! automatic scrolling has to leave it put. The 1px nudge below returns.
 //! The caller checks the cursor before and after.
+//!
+//! Only `axis_discrete` carries the notch: Hyprland resets the discrete count
+//! and the wheel source when a plain `axis` follows in the same frame, and
+//! `axis_source` applies to the axis event already named, so it goes after.
 
 use anyhow::{bail, Context, Result};
-use std::time::Instant;
 use wayland_client::protocol::wl_pointer::{Axis, AxisSource};
 use wayland_client::protocol::{wl_output, wl_registry, wl_seat};
 use wayland_client::{Connection, Dispatch, QueueHandle};
@@ -63,7 +66,7 @@ impl Dispatch<wl_output::WlOutput, ()> for State {
     }
 }
 
-/// Scroll downward by `ticks` wheel notches on `output_name`, then stop and destroy the pointer.
+/// Scroll downward by `ticks` wheel notches on `output_name`, then destroy the pointer.
 pub fn wheel_down(output_name: &str, ticks: i32) -> Result<()> {
     if ticks <= 0 {
         return Ok(());
@@ -80,13 +83,17 @@ pub fn wheel_down(output_name: &str, ticks: i32) -> Result<()> {
     let output = pick_output(&state.outputs, output_name)?;
     let ptr = mgr.create_virtual_pointer_with_output(state.seat.as_ref(), Some(&output), &qh, ());
 
-    let t0 = Instant::now();
-    let now = || t0.elapsed().as_millis() as u32;
-    ptr.axis_source(AxisSource::Wheel);
+    // Input timestamps are CLOCK_MONOTONIC milliseconds, as a real device sends.
+    let now = || (gtk::glib::monotonic_time() / 1000) as u32;
+    // Hyprland moves pointer focus only on a nonzero motion, and the overlay may still hold it:
+    // nudge 1px and back, so the notch reaches the window under the cursor and the cursor stays put.
+    for dx in [1.0, -1.0] {
+        ptr.motion(now(), dx, 0.0);
+        ptr.frame();
+        queue.roundtrip(&mut state).context("nudging the pointer")?;
+    }
     ptr.axis_discrete(now(), Axis::VerticalScroll, 15.0 * ticks as f64, ticks);
-    ptr.axis(now(), Axis::VerticalScroll, 15.0 * ticks as f64);
-    ptr.frame();
-    ptr.axis_stop(now(), Axis::VerticalScroll);
+    ptr.axis_source(AxisSource::Wheel);
     ptr.frame();
     queue.roundtrip(&mut state).context("sending the wheel")?;
     ptr.destroy();

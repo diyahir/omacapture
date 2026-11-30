@@ -43,11 +43,12 @@ pub fn capture_region_bounded(rect: Rect, scale: f64, cursor: bool, timeout: Dur
     if cursor {
         args.push("-c".into());
     }
-    args.extend(["-t".into(), "png".into(), "-".into()]);
+    args.extend(["-t", "png", "-l", "0", "-"].map(String::from));
     Ok(Frame { image: run_bounded(&args, timeout, cancel)?, scale })
 }
 
 fn run_bounded(args: &[String], timeout: Duration, cancel: &AtomicBool) -> Result<image::RgbaImage> {
+    use std::io::Read;
     let mut child = Command::new("grim")
         .args(args)
         .stdin(Stdio::null())
@@ -55,41 +56,34 @@ fn run_bounded(args: &[String], timeout: Duration, cancel: &AtomicBool) -> Resul
         .stderr(Stdio::piped())
         .spawn()
         .context("failed to run `grim`; is it installed?")?;
-    let mut stdout = child.stdout.take().context("grim stdout")?;
-    let mut stderr = child.stderr.take().context("grim stderr")?;
-    let reader = std::thread::spawn(move || {
-        use std::io::Read;
-        let mut out = Vec::new();
-        let mut err = Vec::new();
-        let _ = stdout.read_to_end(&mut out);
-        let _ = stderr.read_to_end(&mut err);
-        (out, err)
-    });
+    // One reader per pipe, so a full stderr pipe cannot stall stdout.
+    let drain = |mut pipe: Box<dyn Read + Send>| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = pipe.read_to_end(&mut buf);
+            buf
+        })
+    };
+    let out = drain(Box::new(child.stdout.take().context("grim stdout")?));
+    let err = drain(Box::new(child.stderr.take().context("grim stderr")?));
     let start = std::time::Instant::now();
     let status = loop {
-        if cancel.load(Ordering::Relaxed) {
-            let _ = child.kill();
-            let _ = child.wait();
-            let _ = reader.join();
-            bail!("capture cancelled");
-        }
-        match child.try_wait() {
+        let failure = match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if start.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = reader.join();
-                bail!("grim timed out");
+            _ if cancel.load(Ordering::Relaxed) => anyhow::anyhow!("capture cancelled"),
+            Ok(None) if start.elapsed() > timeout => anyhow::anyhow!("grim timed out"),
+            Ok(None) => {
+                std::thread::sleep(Duration::from_millis(20));
+                continue;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(err) => {
-                let _ = child.kill();
-                let _ = reader.join();
-                return Err(err).context("waiting for grim");
-            }
-        }
+            Err(e) => anyhow::Error::new(e).context("waiting for grim"),
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failure);
     };
-    let (out, err) = reader.join().map_err(|_| anyhow::anyhow!("grim reader failed"))?;
+    let out = out.join().map_err(|_| anyhow::anyhow!("grim reader failed"))?;
+    let err = err.join().unwrap_or_default();
     if !status.success() {
         bail!("grim failed: {}", String::from_utf8_lossy(&err).trim());
     }
