@@ -43,7 +43,7 @@ impl History {
             "INSERT INTO captures(path, created_at, width, height, session_path) VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 path.to_string_lossy(),
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
                 width as i64,
                 height as i64,
                 session.map(|p| p.to_string_lossy().to_string())
@@ -91,7 +91,7 @@ impl History {
     /// Only the database rows are removed; files on disk are left alone.
     pub fn prune(&self, retention_days: u32, max_entries: u32) -> Result<()> {
         if retention_days > 0 {
-            let cutoff = chrono::Utc::now().timestamp() - retention_days as i64 * 86_400;
+            let cutoff = jiff::Timestamp::now().as_second() - retention_days as i64 * 86_400;
             self.conn.execute("DELETE FROM captures WHERE created_at < ?1", params![cutoff])?;
         }
         if max_entries > 0 {
