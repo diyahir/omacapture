@@ -1444,7 +1444,7 @@ impl EditorWindow {
             "open-external",
             Box::new(move || {
                 if let Some(p) = t.source.borrow().clone() {
-                    let _ = std::process::Command::new("xdg-open").arg(p).spawn();
+                    let _ = crate::paths::open_external(p);
                 }
             }),
         );

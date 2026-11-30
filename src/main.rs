@@ -128,5 +128,9 @@ fn main() -> glib::ExitCode {
             };
         }
     }
+    // Our drawing is cairo already; GSK's GPU renderers only add setup time to the first capture.
+    if std::env::var_os("GSK_RENDERER").is_none() {
+        std::env::set_var("GSK_RENDERER", "cairo");
+    }
     app::run()
 }

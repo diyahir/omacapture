@@ -99,7 +99,7 @@ pub fn open(gb: &Rc<Omacapture>) {
                 {
                     let p = e.path.clone();
                     openb.connect_clicked(move |_| {
-                        let _ = std::process::Command::new("xdg-open").arg(&p).spawn();
+                        let _ = crate::paths::open_external(&p);
                     });
                 }
                 {

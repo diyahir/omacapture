@@ -424,7 +424,7 @@ fn build_card(
             let path = path.clone();
             let d = dismiss.clone();
             Box::new(move || {
-                let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+                let _ = crate::paths::open_external(&path);
                 d();
             })
         },

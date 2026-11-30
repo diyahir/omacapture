@@ -67,6 +67,7 @@ pub fn pick(
         on_done(None);
         return;
     }
+    let started = std::time::Instant::now();
     let cursor = hypr::cursor_pos().map(|c| (c.x as f64, c.y as f64)).unwrap_or((0.0, 0.0));
     let windows = if hypr::is_hyprland() { hypr::visible_windows().unwrap_or_default() } else { Vec::new() };
 
@@ -83,12 +84,19 @@ pub fn pick(
         on_done: Some(Box::new(on_done)),
     }));
 
+    // One grim per output, in parallel: the freeze costs one capture, not one per monitor.
+    let names: Vec<String> = monitors.iter().map(|m| m.connector().map(|s| s.to_string()).unwrap_or_default()).collect();
+    let frames: Vec<_> = std::thread::scope(|scope| {
+        let jobs: Vec<_> = names.iter().map(|n| scope.spawn(move || super::grim::capture_output(n, 1.0, include_cursor))).collect();
+        jobs.into_iter().map(|j| j.join().expect("grim thread")).collect()
+    });
+    tracing::info!("pick: frozen {:?}", started.elapsed());
+
     let mut views = Vec::new();
-    for monitor in &monitors {
+    for ((monitor, name), frame) in monitors.iter().zip(&names).zip(frames) {
         let geo = monitor.geometry();
         let logical = Rect::new(geo.x(), geo.y(), geo.width(), geo.height());
-        let name = monitor.connector().map(|s| s.to_string()).unwrap_or_default();
-        let frame = match super::grim::capture_output(&name, 1.0, include_cursor) {
+        let frame = match frame {
             Ok(mut f) => {
                 f.scale = f.width() as f64 / logical.w.max(1) as f64;
                 f
@@ -137,6 +145,15 @@ pub fn pick(
         install_draw(&area, &state, i);
         install_input(&area, &window, &state, logical);
         window.present();
+        let first = std::cell::Cell::new(true);
+        area.add_tick_callback(move |_, _| {
+            if first.replace(false) {
+                glib::ControlFlow::Continue
+            } else {
+                tracing::info!("pick: frame {i} {:?}", started.elapsed());
+                glib::ControlFlow::Break
+            }
+        });
     }
     // Refresh the hover state under the initial cursor position.
     update_hover(&state);
